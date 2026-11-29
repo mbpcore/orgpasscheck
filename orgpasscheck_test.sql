@@ -1,4 +1,4 @@
--- orgpasscheck_complete_test_v3.sql
+-- orgpasscheck_test.sql
 --
 -- Functional Test Suite for orgpasscheck v5.0
 --
@@ -14,7 +14,7 @@
 --   that expects acceptance (assert_ok) PASSES when no error is raised.
 --
 -- Usage:
---   psql -U postgres -f orgpasscheck_complete_test_v3.sql
+--   psql -U postgres -f orgpasscheck_test.sql
 
 -- =============================================================================
 -- Author  : Md. Masum Billah <mbpcore@gmail.com>
@@ -197,13 +197,13 @@ BEGIN
             'Found ' || n || ' of 11');
     END IF;
 
-    -- 1.6 All 17 GUCs registered
+    -- 1.6 All 18 GUCs registered (17 original + max_length)
     SELECT COUNT(*) INTO n FROM pg_settings WHERE name LIKE 'orgpasscheck.%';
-    IF n = 17 THEN
-        PERFORM opc_test.pass('INSTALL','1.6','All 17 GUCs registered');
+    IF n = 18 THEN
+        PERFORM opc_test.pass('INSTALL','1.6','All 18 GUCs registered');
     ELSE
-        PERFORM opc_test.fail('INSTALL','1.6','All 17 GUCs registered',
-            'Found ' || n || ' of 17');
+        PERFORM opc_test.fail('INSTALL','1.6','All 18 GUCs registered',
+            'Found ' || n || ' of 18');
     END IF;
 
     -- 1.7 orgpasscheck_admin role exists
@@ -842,6 +842,50 @@ BEGIN
         'No permission denied check found in function body');
     END IF;
 
+    -- 11.9 / 11.10  A failing create_user() / change_password() must not leak the
+    --      plaintext password through the error CONTEXT (the failing EXECUTE
+    --      statement), and must still report the original policy message.
+    --      'Xk1!' is rejected by the hook for being too short.
+    DECLARE
+        v_ctx TEXT;
+        v_msg TEXT;
+        v_pw  TEXT := 'Xk1!';
+    BEGIN
+        BEGIN
+            PERFORM orgpasscheck.create_user('opc_api_u3', v_pw);
+            PERFORM opc_test.fail('USER_API','11.9',
+                'create_user() error hides password from CONTEXT','No error raised');
+        EXCEPTION WHEN OTHERS THEN
+            GET STACKED DIAGNOSTICS v_ctx = PG_EXCEPTION_CONTEXT;
+            v_msg := SQLERRM;
+            IF position(v_pw IN COALESCE(v_ctx,'')) = 0 AND v_msg LIKE '%password is too short%' THEN
+                PERFORM opc_test.pass('USER_API','11.9',
+                    'create_user() error hides password from CONTEXT, keeps message');
+            ELSE
+                PERFORM opc_test.fail('USER_API','11.9',
+                    'create_user() error hides password from CONTEXT, keeps message',
+                    'msg='||v_msg||' | context='||COALESCE(v_ctx,'<null>'));
+            END IF;
+        END;
+
+        BEGIN
+            PERFORM orgpasscheck.change_password(r1, v_pw);
+            PERFORM opc_test.fail('USER_API','11.10',
+                'change_password() error hides password from CONTEXT','No error raised');
+        EXCEPTION WHEN OTHERS THEN
+            GET STACKED DIAGNOSTICS v_ctx = PG_EXCEPTION_CONTEXT;
+            v_msg := SQLERRM;
+            IF position(v_pw IN COALESCE(v_ctx,'')) = 0 AND v_msg LIKE '%password is too short%' THEN
+                PERFORM opc_test.pass('USER_API','11.10',
+                    'change_password() error hides password from CONTEXT, keeps message');
+            ELSE
+                PERFORM opc_test.fail('USER_API','11.10',
+                    'change_password() error hides password from CONTEXT, keeps message',
+                    'msg='||v_msg||' | context='||COALESCE(v_ctx,'<null>'));
+            END IF;
+        END;
+    END;
+
     PERFORM opc_test.cleanup(r1);
     PERFORM opc_test.cleanup(r2);
 END $$;
@@ -1103,11 +1147,11 @@ BEGIN
         PERFORM opc_test.fail('VIEWS','15.5','expired_passwords view is queryable',SQLERRM);
     END;
 
-    -- 15.6 policy_summary returns 1 row with correct column count (17 settings)
+    -- 15.6 policy_summary has one column per policy setting (18, incl. max_length)
     SELECT COUNT(*) INTO n FROM information_schema.columns
     WHERE table_schema = 'orgpasscheck' AND table_name = 'policy_summary';
-    IF n = 17 THEN PERFORM opc_test.pass('VIEWS','15.6','policy_summary has 17 GUC columns');
-    ELSE PERFORM opc_test.fail('VIEWS','15.6','policy_summary has 17 GUC columns','Got '||n);
+    IF n = 18 THEN PERFORM opc_test.pass('VIEWS','15.6','policy_summary has 18 GUC columns');
+    ELSE PERFORM opc_test.fail('VIEWS','15.6','policy_summary has 18 GUC columns','Got '||n);
     END IF;
 
     -- 15.7 version_info returns extension version 5.0
@@ -1164,6 +1208,7 @@ BEGIN
     SET orgpasscheck.expiry_days           = 45;
     SET orgpasscheck.enforce_expiry        = on;
     SET orgpasscheck.allow_no_expiry_users = off;
+    SET orgpasscheck.max_length            = 256;
 
     -- Check each default
     CREATE TEMP TABLE _guc_expected (guc TEXT, expected TEXT);
@@ -1184,7 +1229,8 @@ BEGIN
         ('orgpasscheck.min_age_days',          '1'),
         ('orgpasscheck.expiry_days',           '45'),
         ('orgpasscheck.enforce_expiry',        'on'),
-        ('orgpasscheck.allow_no_expiry_users', 'off');
+        ('orgpasscheck.allow_no_expiry_users', 'off'),
+        ('orgpasscheck.max_length',            '256');
 
     FOR v, n IN
         SELECT e.guc,
@@ -1247,10 +1293,14 @@ BEGIN
     PERFORM opc_test.cleanup(r);
 
     -- 17.3 Very long password (1000 chars) — must not crash (dynamic palloc)
-    PERFORM opc_test.assert_ok('EDGE','17.3','1000-char password accepted without crash',
+    --        max_length defaults to 256, so raise it for this test only
+    --        (transaction-local), then restore the default.
+    PERFORM set_config('orgpasscheck.max_length', '1024', true);
+    PERFORM opc_test.assert_ok('EDGE','17.3','1000-char password accepted without crash (max_length=1024)',
         format('CREATE ROLE %I LOGIN PASSWORD %L', r,
             'rT7#mX2$pL9@' || repeat('Xk9!', 247)));
     PERFORM opc_test.cleanup(r);
+    PERFORM set_config('orgpasscheck.max_length', '256', true);
 
     -- 17.4 Unicode/multibyte characters in password
     PERFORM opc_test.assert_ok('EDGE','17.4','Multibyte (non-ASCII) password accepted',
@@ -1310,10 +1360,32 @@ BEGIN
         format('CREATE ROLE %I LOGIN PASSWORD %L', r, 'Xk1!'),
         'password is too short');
 
-    -- 17.9 SKIP: pre-hashed password via wire protocol cannot be tested in SQL
-    PERFORM opc_test.skip('EDGE','17.9',
-        'PREHASHED guard via wire protocol (PASSWORD_TYPE_SCRAM_SHA_256)',
-        'Only triggers via libpq/JDBC wire protocol. Test manually with psql \\password');
+    -- 17.9 Pre-hashed password rejected with the plaintext-required message.
+    --      A made-up 'SCRAM-SHA-256$...' literal is parsed as plaintext (see 17.8),
+    --      so we need a GENUINE verifier: create a role with a valid plaintext
+    --      password, read its stored verifier from pg_authid (superuser only),
+    --      and send that verifier back in an ALTER ROLE.
+    DECLARE
+        r_src TEXT := 'opc_edge_src';
+        v_hash TEXT;
+    BEGIN
+        PERFORM opc_test.cleanup(r_src);
+        EXECUTE format('CREATE ROLE %I LOGIN PASSWORD %L', r_src, 'Zq8#vN4$kW7!');
+        SELECT rolpassword INTO v_hash FROM pg_authid WHERE rolname = r_src;
+        PERFORM opc_test.assert_raises('EDGE','17.9',
+            'Pre-hashed (SCRAM/MD5) password rejected: plaintext required',
+            format('ALTER ROLE %I PASSWORD %L', r_src, v_hash),
+            'must be supplied as plaintext');
+        PERFORM opc_test.cleanup(r_src);
+    END;
+
+    -- 17.10 Over-long password rejected by max_length (default 256) before scanning.
+    PERFORM set_config('orgpasscheck.max_length', '256', true);
+    PERFORM opc_test.assert_raises('EDGE','17.10',
+        'Password longer than max_length rejected',
+        format('CREATE ROLE %I LOGIN PASSWORD %L', r,
+            'rT7#mX2$pL9@' || repeat('Xk9!', 72)),
+        'password is too long');
 
     PERFORM opc_test.cleanup(r);
 END $$;
@@ -1476,10 +1548,10 @@ BEGIN
     RAISE NOTICE '│  orgpasscheck v5.0  —  Pre-Publication Test Results         │';
     RAISE NOTICE '│  Author: Md. Masum Billah <mbpcore@gmail.com>               │';
     RAISE NOTICE '├─────────────────────────────────────────────────────────────┤';
-    RAISE NOTICE '│  Total  : %-49s│', v_total;
-    RAISE NOTICE '│  ✅ PASS: %-49s│', v_pass;
-    RAISE NOTICE '│  ❌ FAIL: %-49s│', v_fail;
-    RAISE NOTICE '│  ⏭  SKIP: %-49s│', v_skip;
+    RAISE NOTICE '│  Total  : %│', format('%-49s', v_total);
+    RAISE NOTICE '│  ✅ PASS: %│', format('%-49s', v_pass);
+    RAISE NOTICE '│  ❌ FAIL: %│', format('%-49s', v_fail);
+    RAISE NOTICE '│  ⏭  SKIP: %│', format('%-49s', v_skip);
     RAISE NOTICE '└─────────────────────────────────────────────────────────────┘';
 
     IF v_fail = 0 THEN

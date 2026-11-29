@@ -16,7 +16,7 @@ When reporting a bug, include:
 1. Fork the repository
 2. Create a feature branch: `git checkout -b feature/your-feature`
 3. Make your changes
-4. Run the test suite: `psql -U postgres -f orgpasscheck_complete_test_v3.sql`
+4. Run the test suite: `psql -U postgres -f orgpasscheck_test.sql`
 5. Ensure the build is clean with no warnings: `make PG_CONFIG=/usr/pgsql-16/bin/pg_config`
 6. Commit with a clear message and open a pull request
 
