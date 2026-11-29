@@ -50,6 +50,7 @@ PG_MODULE_MAGIC;
 /* ------------------------------------------------------------------ */
 
 static int   orgpasscheck_min_length           = 12;
+static int   orgpasscheck_max_length           = 256;
 static int   orgpasscheck_min_upper            = 1;
 static int   orgpasscheck_min_lower            = 1;
 static int   orgpasscheck_min_digit            = 1;
@@ -219,6 +220,20 @@ orgpasscheck_hook(const char *username,
                  errmsg("orgpasscheck: password is too short "
                         "(minimum %d characters required, got %d).",
                         orgpasscheck_min_length, pw_len)));
+
+    /*
+     * Upper bound: reject before any lowercase copies, per-character scans,
+     * or the dictionary/blacklist LIKE scans (which cost roughly rows x
+     * length). Without this, one oversized password makes a single backend
+     * burn CPU and memory proportional to its size. The password itself is
+     * deliberately never echoed in the message.
+     */
+    if (pw_len > orgpasscheck_max_length)
+        ereport(ERROR,
+                (errcode(ERRCODE_INVALID_PARAMETER_VALUE),
+                 errmsg("orgpasscheck: password is too long "
+                        "(maximum %d characters allowed, got %d).",
+                        orgpasscheck_max_length, pw_len)));
 
     /* ------------------------------------------------------------------
      * 2. CHARACTER CLASS COUNTS
@@ -575,6 +590,14 @@ _PG_init(void)
         "orgpasscheck.min_length",
         "Minimum password length.", NULL,
         &orgpasscheck_min_length, 12, 0, 128,
+        PGC_SUSET, 0, NULL, NULL, NULL);
+
+    DefineCustomIntVariable(
+        "orgpasscheck.max_length",
+        "Maximum password length. Longer passwords are rejected before any "
+        "policy scanning, bounding the work the hook can be made to do.",
+        NULL,
+        &orgpasscheck_max_length, 256, 16, 1024,
         PGC_SUSET, 0, NULL, NULL, NULL);
 
     DefineCustomIntVariable(

@@ -9,17 +9,11 @@
 MODULE_big = orgpasscheck
 OBJS       = orgpasscheck.o
 EXTENSION  = orgpasscheck
-DATA       = orgpasscheck--5.0.sql \
+DATA       = orgpasscheck--5.0.sql
 
-REGRESS    = 01_basic_complexity \
-             02_sequence_check   \
-             03_username_check   \
-             04_dictionary       \
-             05_blacklist        \
-             06_history_reuse    \
-             07_min_age          \
-             08_expiry           \
-                          10_admin_api
+# The regression suite is a single self-contained psql script, not the
+# pg_regress sql/ + expected/ layout, so REGRESS is intentionally not set.
+# Run it with:  make test PSQL="psql -p 5432 -d mytestdb"
 
 PG_CONFIG ?= pg_config
 
@@ -35,6 +29,12 @@ PG_VERSION_NUM := $(shell $(PG_CONFIG) --version | sed 's/[^0-9.]//g' | awk -F. 
 ifeq ($(shell test $(PG_VERSION_NUM) -lt 160000 && echo yes),yes)
 $(error orgpasscheck 5.0 requires PostgreSQL 16 or later.)
 endif
+
+PSQL ?= psql
+
+.PHONY: test
+test:
+	$(PSQL) -f orgpasscheck_test.sql
 
 .PHONY: secure-permissions
 # secure-permissions: run as root after install if needed

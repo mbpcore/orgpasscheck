@@ -13,6 +13,7 @@ orgpasscheck intercepts every `CREATE ROLE` and `ALTER ROLE … PASSWORD` statem
 | Check | Default | Configurable |
 |-------|---------|-------------|
 | Minimum length | 12 | ✓ |
+| Maximum length | 256 | ✓ |
 | Uppercase / lowercase / digit / special counts | 1 each | ✓ |
 | Sequential character run detection (`aaa`, `abc`, `321`) | on | ✓ |
 | Username containment (case-insensitive) | on | ✓ |
@@ -87,6 +88,7 @@ All settings are `PGC_SUSET` — changeable at runtime by a superuser.
 
 # Complexity
 orgpasscheck.min_length           = 12    # 0–128
+orgpasscheck.max_length           = 256   # 16–1024; rejects oversized passwords before scanning
 orgpasscheck.min_upper            = 1     # 0–50
 orgpasscheck.min_lower            = 1     # 0–50
 orgpasscheck.min_digit            = 1     # 0–50
@@ -136,6 +138,19 @@ orgpasscheck.allow_no_expiry_users = off
 
 ---
 
+## Testing
+
+The regression suite is one self-contained psql script. Run it against a scratch database as a superuser, after `shared_preload_libraries = 'orgpasscheck'` is set and the server restarted:
+
+```bash
+psql -d testdb -c "CREATE SCHEMA orgpasscheck; CREATE EXTENSION orgpasscheck;"
+make test PSQL="psql -p 5432 -d testdb"      # or: psql -d testdb -f orgpasscheck_test.sql
+```
+
+The summary at the end reports PASS / FAIL / SKIP counts. After upgrading the library, restart PostgreSQL — a preloaded library stays in memory until then.
+
+---
+
 ## Role Model
 
 | Role | Purpose |
@@ -165,6 +180,8 @@ SELECT orgpasscheck.change_password('alice', 'NewStr0ng!Pass#2');
 
 Because the password appears as a plaintext SQL literal in these calls, treat them the same way you'd treat any other cleartext-password statement: avoid typing them where shell/`psql` history or `log_statement` would capture them (e.g. prefer piping from a file or an application layer over interactive typing), and rely on `orgpasscheck.ddl_audit_log` for a record of *that a change happened*, not of the password itself (it is never logged there).
 
+If one of these calls fails, the error shown to the client no longer includes the failing `CREATE ROLE`/`ALTER ROLE` statement (and therefore not the password) in its CONTEXT. PostgreSQL still logs the *calling* statement according to `log_min_error_statement`, so the password in a literal `SELECT orgpasscheck.create_user(...)` call can appear in the server log. Passing it as a bind parameter from an application driver keeps it out of the statement text, but review `log_parameter_max_length` and `log_parameter_max_length_on_error` as well, since parameter values can be logged.
+
 If your organization cannot tolerate losing `\password`/pgAdmin/driver-based password changes, orgpasscheck is not compatible with that requirement — this is the same fundamental trade-off PostgreSQL's own `contrib/passwordcheck` module faces, except passwordcheck resolves it by silently skipping checks on non-plaintext input rather than blocking the change. orgpasscheck instead fails closed, so that no password can ever bypass policy — evaluate which trade-off fits your environment before adopting it.
 
 **Password expiry is enforced by the SQL wrapper functions only.** The C hook enforces complexity, history, dictionary, blacklist, and minimum age. Password expiry (`VALID UNTIL`) is set by `orgpasscheck.create_user()` and `orgpasscheck.change_password()`. A superuser using raw DDL (`CREATE ROLE ... VALID UNTIL 'infinity'`) bypasses expiry enforcement. Restrict superuser access and use the wrapper functions for all user management.
@@ -187,10 +204,14 @@ If your organization cannot tolerate losing `\password`/pgAdmin/driver-based pas
 - `expiry_days=0` + `allow_no_expiry_users=off` now raises an `EXCEPTION` instead of silently overriding
 - `password_hint` column removed (was never populated)
 - Expanded dictionary seed list (42 entries, up from 20)
-- Upgrade script `` provided
 - `META.json` added for PGXN publication
-- GitHub Actions CI for PG 16 and 17
 - PostgreSQL License file added
+- New `orgpasscheck.max_length` setting (default 256, range 16–1024) rejects oversized passwords before any scanning, bounding the work a single `ALTER ROLE` can cause
+- Pre-hashed password rejection now explains that plaintext is a permanent requirement (not a `password_encryption` misconfiguration) and points to `create_user()` / `change_password()`; README rewritten accordingly
+- `create_user()` / `change_password()` no longer expose the plaintext password in error CONTEXT
+- `policy_summary` gains a `max_length` column
+- `Makefile`: removed the non-existent `REGRESS` list; added `make test`
+- Test suite: pre-hash guard is now an automated test (17.9), added `max_length` tests (17.10) and CONTEXT-leak tests (11.9, 11.10)
 
 ---
 
