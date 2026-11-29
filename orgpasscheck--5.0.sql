@@ -299,7 +299,8 @@ SELECT
     current_setting('orgpasscheck.min_age_days')::int            AS min_age_days,
     current_setting('orgpasscheck.expiry_days')::int             AS expiry_days,
     current_setting('orgpasscheck.enforce_expiry')::bool         AS enforce_expiry,
-    current_setting('orgpasscheck.allow_no_expiry_users')::bool  AS allow_no_expiry_users;
+    current_setting('orgpasscheck.allow_no_expiry_users')::bool  AS allow_no_expiry_users,
+    current_setting('orgpasscheck.max_length')::int              AS max_length;
 
 -- ============================================================
 -- Hash Verification
@@ -379,6 +380,8 @@ DECLARE
     v_sql             TEXT;
     v_guc_expiry      INT;
     v_allow_no_expiry BOOLEAN;
+    v_err_detail      TEXT;
+    v_err_hint        TEXT;
 BEGIN
     -- Validate username format to prevent SQL injection via format()
     IF p_username !~ '^[a-zA-Z_][a-zA-Z0-9_$]*$' THEN
@@ -435,7 +438,31 @@ BEGIN
         END IF;
     END IF;
 
-    EXECUTE v_sql;
+    -- Run the DDL, but keep the failing statement (which contains the plaintext
+    -- password) out of the error CONTEXT. A bare EXECUTE failure reports
+    -- 'SQL statement "... PASSWORD '...'"' to the client and the server log.
+    -- Re-raising from the handler keeps the original message, SQLSTATE,
+    -- DETAIL and HINT but drops that context line.
+    BEGIN
+        EXECUTE v_sql;
+    EXCEPTION WHEN OTHERS THEN
+        GET STACKED DIAGNOSTICS v_err_detail = PG_EXCEPTION_DETAIL,
+                                v_err_hint   = PG_EXCEPTION_HINT;
+        v_err_detail := COALESCE(v_err_detail, '');
+        v_err_hint   := COALESCE(v_err_hint,   '');
+        IF v_err_detail <> '' AND v_err_hint <> '' THEN
+            RAISE EXCEPTION '%', SQLERRM
+                USING ERRCODE = SQLSTATE, DETAIL = v_err_detail, HINT = v_err_hint;
+        ELSIF v_err_detail <> '' THEN
+            RAISE EXCEPTION '%', SQLERRM
+                USING ERRCODE = SQLSTATE, DETAIL = v_err_detail;
+        ELSIF v_err_hint <> '' THEN
+            RAISE EXCEPTION '%', SQLERRM
+                USING ERRCODE = SQLSTATE, HINT = v_err_hint;
+        ELSE
+            RAISE EXCEPTION '%', SQLERRM USING ERRCODE = SQLSTATE;
+        END IF;
+    END;
 
     INSERT INTO orgpasscheck.ddl_audit_log (rolname, command_tag, query_text)
     VALUES (p_username, 'CREATE ROLE',
@@ -481,6 +508,8 @@ DECLARE
     v_allow_no_expiry     BOOLEAN;
     v_is_exempt           BOOLEAN;
     v_target_is_superuser BOOLEAN;
+    v_err_detail          TEXT;
+    v_err_hint            TEXT;
 BEGIN
     -- Validate username format (same rule as create_user)
     IF p_username !~ '^[a-zA-Z_][a-zA-Z0-9_$]*$' THEN
@@ -571,7 +600,31 @@ BEGIN
         END IF;
     END IF;
 
-    EXECUTE v_sql;
+    -- Run the DDL, but keep the failing statement (which contains the plaintext
+    -- password) out of the error CONTEXT. A bare EXECUTE failure reports
+    -- 'SQL statement "... PASSWORD '...'"' to the client and the server log.
+    -- Re-raising from the handler keeps the original message, SQLSTATE,
+    -- DETAIL and HINT but drops that context line.
+    BEGIN
+        EXECUTE v_sql;
+    EXCEPTION WHEN OTHERS THEN
+        GET STACKED DIAGNOSTICS v_err_detail = PG_EXCEPTION_DETAIL,
+                                v_err_hint   = PG_EXCEPTION_HINT;
+        v_err_detail := COALESCE(v_err_detail, '');
+        v_err_hint   := COALESCE(v_err_hint,   '');
+        IF v_err_detail <> '' AND v_err_hint <> '' THEN
+            RAISE EXCEPTION '%', SQLERRM
+                USING ERRCODE = SQLSTATE, DETAIL = v_err_detail, HINT = v_err_hint;
+        ELSIF v_err_detail <> '' THEN
+            RAISE EXCEPTION '%', SQLERRM
+                USING ERRCODE = SQLSTATE, DETAIL = v_err_detail;
+        ELSIF v_err_hint <> '' THEN
+            RAISE EXCEPTION '%', SQLERRM
+                USING ERRCODE = SQLSTATE, HINT = v_err_hint;
+        ELSE
+            RAISE EXCEPTION '%', SQLERRM USING ERRCODE = SQLSTATE;
+        END IF;
+    END;
 
     INSERT INTO orgpasscheck.ddl_audit_log (rolname, command_tag, query_text)
     VALUES (p_username, 'ALTER ROLE',
